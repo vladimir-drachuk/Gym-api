@@ -2,6 +2,7 @@
 using GymApi.Model;
 using GymApi.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GymApi.Controllers
@@ -17,26 +18,26 @@ namespace GymApi.Controllers
         /// <summary>
         /// Get workouts
         /// </summary>
-        /// <remarks>Retrieves workouts filtered by userId or workoutPlanId. At least one filter must be provided.</remarks>
+        /// <remarks>Retrieves workouts filtered by userId or workoutPlanId with stats for list view. At least one filter must be provided.</remarks>
         [HttpGet]
         [Authorize]
-        [ProducesResponseType(typeof(Workout[]), 200)]
+        [ProducesResponseType(typeof(WorkoutListItem[]), 200)]
         [ProducesResponseType(400)]
-        public async Task<ActionResult<Workout[]?>> GetAll(
+        public async Task<ActionResult<WorkoutListItem[]>> GetAll(
             [FromQuery] Guid? userId,
             [FromQuery] Guid? workoutPlanId
         )
         {
             if (userId.HasValue)
             {
-                var workouts = await _workoutService.GetAllByUserId(userId.Value);
-                return Ok(workouts);
+                var items = await _workoutService.GetAllByUserId(userId.Value);
+                return Ok(items);
             }
 
             if (workoutPlanId.HasValue)
             {
-                var workouts = await _workoutService.GetAllByWorkoutPlanId(workoutPlanId.Value);
-                return Ok(workouts);
+                var items = await _workoutService.GetAllByWorkoutPlanId(workoutPlanId.Value);
+                return Ok(items);
             }
 
             return BadRequest(ModelState);
@@ -87,12 +88,12 @@ namespace GymApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            var userId = User.GetUserId();
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(userId, createWorkout.UserId);
+            var currentUserId = User.GetUserId();
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, createWorkout.UserId);
 
-            if (isActivityCanAssign)
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -107,9 +108,65 @@ namespace GymApi.Controllers
         }
 
         /// <summary>
+        /// Complete workout
+        /// </summary>
+        /// <remarks>Marks the workout as completed. Completed workouts cannot be modified.</remarks>
+        [HttpPost("{workoutId:guid}/complete")]
+        [Authorize]
+        [ProducesResponseType(typeof(Workout), 200)]
+        [ProducesResponseType(403)]
+        [ProducesResponseType(404)]
+        public async Task<ActionResult<Workout>> CompleteWorkout(Guid workoutId)
+        {
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutId(workoutId);
+            if (!targetUserId.HasValue)
+            {
+                return NotFound("Workout not found");
+            }
+
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
+            {
+                return ActivityUpdateForbidden();
+            }
+
+            var result = await _workoutService.CompleteWorkoutAsync(workoutId);
+            return result == null ? NotFound() : Ok(result);
+        }
+
+        /// <summary>
+        /// Uncomplete workout
+        /// </summary>
+        /// <remarks>Reverts the completed status of a workout, allowing it to be modified again.</remarks>
+        [HttpPost("{workoutId:guid}/uncomplete")]
+        [Authorize]
+        [ProducesResponseType(typeof(Workout), 200)]
+        [ProducesResponseType(403)]
+        [ProducesResponseType(404)]
+        public async Task<ActionResult<Workout>> UncompleteWorkout(Guid workoutId)
+        {
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutId(workoutId);
+            if (!targetUserId.HasValue)
+            {
+                return NotFound("Workout not found");
+            }
+
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
+            {
+                return ActivityUpdateForbidden();
+            }
+
+            var result = await _workoutService.UncompleteWorkoutAsync(workoutId);
+            return result == null ? NotFound() : Ok(result);
+        }
+
+        /// <summary>
         /// Update workout
         /// </summary>
-        /// <remarks>Updates workout metadata (description, date, isCompleted). Does not modify the plan structure.</remarks>
+        /// <remarks>Updates workout metadata (description, date). Does not modify the plan structure or completion status.</remarks>
         [HttpPut("{workoutId:guid}")]
         [ProducesResponseType(typeof(Workout), 200)]
         [ProducesResponseType(400)]
@@ -122,39 +179,46 @@ namespace GymApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            var userId = User.GetUserId();
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(userId, updateWorkout.UserId);
-
-            if (isActivityCanAssign)
+            var currentUserId = User.GetUserId();
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, updateWorkout.UserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
-            var result = await _workoutService.UpdateWorkout(workoutId, updateWorkout);
-            return result == null ? NotFound() : Ok(result);
+            try
+            {
+                var result = await _workoutService.UpdateWorkout(workoutId, updateWorkout);
+                return result == null ? NotFound() : Ok(result);
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         /// <summary>
         /// Delete workout
         /// </summary>
-        /// <remarks>Deletes a workout. Only allowed if no actual exercises have been executed (workout is still in plan state).</remarks>
+        /// <remarks>Deletes a workout. Only allowed if the workout is not completed and no actual exercises have been executed.</remarks>
         [HttpDelete("{workoutId:guid}")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
         [ProducesResponseType(403)]
+        [ProducesResponseType(404)]
         public async Task<ActionResult> Delete(Guid workoutId)
         {
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutId(workoutId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutId(workoutId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -171,7 +235,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Replace workout plan
         /// </summary>
-        /// <remarks>Replaces the entire workout plan with new exercises and sets. Only allowed if no actual exercises exist. Deletes all existing planned exercises and sets, then creates new ones.</remarks>
+        /// <remarks>Replaces the entire workout plan with new exercises and sets. Only allowed if no actual exercises exist and the workout is not completed.</remarks>
         [HttpPut("{workoutId:guid}/plan")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
@@ -184,17 +248,17 @@ namespace GymApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutId(workoutId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutId(workoutId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -211,7 +275,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Clear actual data
         /// </summary>
-        /// <remarks>Removes all executed exercises and sets from the workout. The plan (planned exercises and sets) remains unchanged.</remarks>
+        /// <remarks>Removes all executed exercises and sets from the workout. Only allowed if the workout is not completed.</remarks>
         [HttpPost("{workoutId:guid}/clear")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
@@ -219,17 +283,17 @@ namespace GymApi.Controllers
         [ProducesResponseType(404)]
         public async Task<ActionResult> ClearActualData(Guid workoutId)
         {
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutId(workoutId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutId(workoutId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -246,7 +310,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Add free exercise
         /// </summary>
-        /// <remarks>Adds a free (unplanned) exercise with an actual set to the workout. Creates both the exercise and set as actual data.</remarks>
+        /// <remarks>Adds a free (unplanned) exercise with an actual set to the workout. Only allowed if the workout is not completed.</remarks>
         [HttpPost("{workoutId:guid}/exercises/free")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
@@ -259,17 +323,17 @@ namespace GymApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutId(workoutId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutId(workoutId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -286,7 +350,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Delete free exercise
         /// </summary>
-        /// <remarks>Deletes a free actual exercise (exercise that was not part of the plan). Only free exercises can be deleted.</remarks>
+        /// <remarks>Deletes a free actual exercise. Only allowed if the workout is not completed.</remarks>
         [HttpDelete("exercises/{workoutExerciseId:guid}")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
@@ -294,17 +358,17 @@ namespace GymApi.Controllers
         [ProducesResponseType(404)]
         public async Task<ActionResult> DeleteExercise(Guid workoutExerciseId)
         {
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -321,7 +385,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Add actual set
         /// </summary>
-        /// <remarks>Adds an actual set to a planned exercise. If this is the first actual set for the exercise, creates the actual exercise automatically. The Date field is required.</remarks>
+        /// <remarks>Adds an actual set to a planned exercise. Only allowed if the workout is not completed.</remarks>
         [HttpPost("exercises/{workoutExerciseId:guid}/sets")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
@@ -334,17 +398,17 @@ namespace GymApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -361,7 +425,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Update actual set
         /// </summary>
-        /// <remarks>Updates an actual set. Only actual sets (with Date) can be updated.</remarks>
+        /// <remarks>Updates an actual set. Only allowed if the workout is not completed.</remarks>
         [HttpPut("exercises/{workoutExerciseId:guid}/sets/{setId:guid}")]
         [ProducesResponseType(typeof(ApiResponse), 200)]
         [ProducesResponseType(400)]
@@ -374,17 +438,17 @@ namespace GymApi.Controllers
                 return BadRequest(ModelState);
             }
 
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
@@ -402,7 +466,7 @@ namespace GymApi.Controllers
         /// <summary>
         /// Delete actual set
         /// </summary>
-        /// <remarks>Deletes an actual set. Only actual sets (with Date) can be deleted.</remarks>
+        /// <remarks>Deletes an actual set. Only allowed if the workout is not completed.</remarks>
         [HttpDelete("exercises/{workoutExerciseId:guid}/sets/{setId:guid}")]
         [ProducesResponseType(204)]
         [ProducesResponseType(400)]
@@ -410,22 +474,22 @@ namespace GymApi.Controllers
         [ProducesResponseType(404)]
         public async Task<ActionResult> DeleteSet(Guid workoutExerciseId, Guid setId)
         {
-            var assignerId = User.GetUserId();
-            var assigneeId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
-            if (!assigneeId.HasValue)
+            var currentUserId = User.GetUserId();
+            var targetUserId = await _workoutService.GetUserIdByWorkoutExerciseId(workoutExerciseId);
+            if (!targetUserId.HasValue)
             {
                 return NotFound();
             }
 
-            var isActivityCanAssign = await _trainerService.CheckActivityAssign(assignerId, assigneeId);
-            if (isActivityCanAssign)
+            var canUpdate = await _trainerService.CheckActivityUpdate(currentUserId, targetUserId);
+            if (!canUpdate)
             {
-                Forbid("You are not allowed to assign this activity to this user");
+                return ActivityUpdateForbidden();
             }
 
             try
             {
-                var found = await _workoutService.DeleteSet(setId);
+                var found = await _workoutService.DeleteSet(workoutExerciseId, setId);
                 return found ? NoContent() : NotFound();
             }
             catch (ArgumentException ex)
@@ -433,5 +497,8 @@ namespace GymApi.Controllers
                 return BadRequest(new { message = ex.Message });
             }
         }
+
+        private ObjectResult ActivityUpdateForbidden() =>
+            StatusCode(StatusCodes.Status403Forbidden, "Only the workout owner or their assigned trainer can modify this resource.");
     }
 }

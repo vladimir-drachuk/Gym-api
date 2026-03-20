@@ -1,4 +1,4 @@
-﻿using DataLayer.Entities;
+using DataLayer.Entities;
 using DataLayer.Interfaces;
 using GymApi.Model;
 
@@ -24,27 +24,25 @@ namespace GymApi.Services
         private readonly ISetRepository _setRepository = setRepository;
 
         /// <summary>
-        /// Gets all workouts for a specific user
+        /// Gets all workouts for a specific user with stats for list view
         /// </summary>
         /// <param name="userId">The user identifier</param>
-        /// <returns>List of workouts for the user</returns>
-        public async Task<List<Workout>> GetAllByUserId(Guid userId)
+        /// <returns>List of workout list items with stats</returns>
+        public async Task<List<WorkoutListItem>> GetAllByUserId(Guid userId)
         {
-            var entities = await _workoutRepository.GetAllByUserIdAsync(userId);
-
-            return [.. entities.Select(MapToWorkout)];
+            var items = await _workoutRepository.GetAllByUserIdWithStatsAsync(userId);
+            return [.. items.Select(MapToWorkoutListItem)];
         }
 
         /// <summary>
-        /// Gets all workouts for a specific workout plan
+        /// Gets all workouts for a specific workout plan with stats for list view
         /// </summary>
         /// <param name="workoutPlanId">The workout plan identifier</param>
-        /// <returns>List of workouts for the workout plan</returns>
-        public async Task<List<Workout>> GetAllByWorkoutPlanId(Guid workoutPlanId)
+        /// <returns>List of workout list items with stats</returns>
+        public async Task<List<WorkoutListItem>> GetAllByWorkoutPlanId(Guid workoutPlanId)
         {
-            var entities = await _workoutRepository.GetAllByWorkoutPlanIdAsync(workoutPlanId);
-
-            return [.. entities.Select(MapToWorkout)];
+            var items = await _workoutRepository.GetAllByWorkoutPlanIdWithStatsAsync(workoutPlanId);
+            return [.. items.Select(MapToWorkoutListItem)];
         }
 
         /// <summary>
@@ -79,7 +77,7 @@ namespace GymApi.Services
             var exercisesInput = createWorkout.Exercises ?? [];
 
             var requestedIds = exercisesInput.Select(e => e.ExerciseId).Distinct().ToList();
-            var isExerciseIdsCorrect = await _exerciseRepository.AnyAsync(e => requestedIds.Contains(e.Id));
+            var isExerciseIdsCorrect = requestedIds.Count == 0 || await _exerciseRepository.AnyAsync(e => requestedIds.Contains(e.Id));
             if (!isExerciseIdsCorrect)
             {
                 throw new ArgumentException("One of the exercise ids is not correct or not exists");
@@ -117,15 +115,49 @@ namespace GymApi.Services
                 return null;
             }
 
+            EnsureWorkoutNotCompleted(entity);
+
             entity.Title = updateWorkout.Title;
             entity.Description = updateWorkout.Description;
             entity.Date = updateWorkout.Date;
             entity.WorkoutPlanId = updateWorkout.WorkoutPlanId;
-            if (updateWorkout.IsCompleted.HasValue)
+
+            var updated = await _workoutRepository.UpdateAsync(entity);
+            return MapToWorkout(updated);
+        }
+
+        /// <summary>
+        /// Marks a workout as completed
+        /// </summary>
+        /// <param name="workoutId">The workout identifier</param>
+        /// <returns>The updated workout if found, otherwise null</returns>
+        public async Task<Workout?> CompleteWorkoutAsync(Guid workoutId)
+        {
+            var entity = await _workoutRepository.GetByIdAsync(workoutId);
+            if (entity == null)
             {
-                entity.IsCompleted = updateWorkout.IsCompleted.Value;
+                return null;
             }
 
+            entity.IsCompleted = true;
+            var updated = await _workoutRepository.UpdateAsync(entity);
+            return MapToWorkout(updated);
+        }
+
+        /// <summary>
+        /// Marks a workout as not completed
+        /// </summary>
+        /// <param name="workoutId">The workout identifier</param>
+        /// <returns>The updated workout if found, otherwise null</returns>
+        public async Task<Workout?> UncompleteWorkoutAsync(Guid workoutId)
+        {
+            var entity = await _workoutRepository.GetByIdAsync(workoutId);
+            if (entity == null)
+            {
+                return null;
+            }
+
+            entity.IsCompleted = false;
             var updated = await _workoutRepository.UpdateAsync(entity);
             return MapToWorkout(updated);
         }
@@ -149,26 +181,50 @@ namespace GymApi.Services
         }
 
         /// <summary>
-        /// Deletes an actual set
+        /// Deletes an actual set. If this was the last set for the exercise, the actual exercise (free or planned) is also deleted.
         /// </summary>
+        /// <param name="workoutExerciseId">Workout exercise from the route; must match the set's workout exercise</param>
         /// <param name="setId">The set identifier</param>
         /// <returns>True if the set was deleted, false if not found</returns>
-        /// <exception cref="ArgumentException">Thrown when trying to delete a planned set (only actual sets can be deleted)</exception>
-        public async Task<bool> DeleteSet(Guid setId)
+        /// <exception cref="ArgumentException">Thrown for mismatch, completed workout, or when deleting a planned set</exception>
+        public async Task<bool> DeleteSet(Guid workoutExerciseId, Guid setId)
         {
-            var entity = await _setRepository.GetByIdAsync(setId);
+            var entity = await _setRepository.GetByIdWithWorkoutExerciseAndWorkoutAsync(setId);
             if (entity == null)
+            {
                 return false;
+            }
+
+            if (entity.WorkoutExerciseId != workoutExerciseId)
+            {
+                throw new ArgumentException("Set does not belong to the specified workout exercise.");
+            }
+
+            EnsureWorkoutNotCompleted(entity.WorkoutExercise.Workout);
 
             if (!entity.Date.HasValue)
             {
                 throw new ArgumentException("Can only delete actual sets.");
             }
 
-            var workoutExerciseId = entity.WorkoutExerciseId;
+            var weId = entity.WorkoutExerciseId;
 
             await _setRepository.DeleteAsync(entity);
-            await _setRepository.RecalculateOrderAfterDeleteAsync(workoutExerciseId);
+            await _setRepository.RecalculateOrderAfterDeleteAsync(weId);
+
+            var isSetsExists = await _setRepository.AnyAsync(s => s.WorkoutExerciseId == weId && s.Date != null);
+
+            // If this was the last set for the exercise, the actual exercise (free or planned) is also deleted.
+            if (!isSetsExists)
+            {
+                var exercise = await _workoutExerciseRepository.GetByIdAsync(weId);
+
+                if (exercise != null)
+                {
+                    await _workoutExerciseRepository.DeleteAsync(exercise);
+                    await _workoutExerciseRepository.RecalculateOrderAfterDeleteAsync(exercise.WorkoutId);
+                }
+            }
 
             return true;
         }
@@ -206,8 +262,10 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when workout exercise not found or invalid operation</exception>
         public async Task AddSetToWorkoutExercise(Guid workoutExerciseId, AddSetInput setInput)
         {
-            var exercise = await _workoutExerciseRepository.GetByIdAsync(workoutExerciseId)
+            var exercise = await _workoutExerciseRepository.GetByIdWithWorkoutAsync(workoutExerciseId)
                 ?? throw new ArgumentException($"WorkoutExercise '{workoutExerciseId}' not found.");
+
+            EnsureWorkoutNotCompleted(exercise.Workout);
 
             // If this is a free actual exercise (no plan reference), add the set directly
             if (exercise.Date.HasValue && !exercise.PlannedWorkoutExerciseId.HasValue)
@@ -282,8 +340,15 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when set not found or trying to update a planned set</exception>
         public async Task UpdateWorkoutExerciseSet(Guid workoutExerciseId, Set set)
         {
-            var existing = await _setRepository.GetByIdAsync(set.Id)
+            var existing = await _setRepository.GetByIdWithWorkoutExerciseAndWorkoutAsync(set.Id)
                 ?? throw new ArgumentException($"Set '{set.Id}' not found.");
+
+            if (existing.WorkoutExerciseId != workoutExerciseId)
+            {
+                throw new ArgumentException("Set does not belong to the specified workout exercise.");
+            }
+
+            EnsureWorkoutNotCompleted(existing.WorkoutExercise.Workout);
 
             if (!existing.Date.HasValue)
             {
@@ -309,9 +374,13 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when trying to delete a planned exercise or exercise linked to plan</exception>
         public async Task DeleteWorkoutExerciseFromWorkout(Guid workoutExerciseId)
         {
-            var entity = await _workoutExerciseRepository.GetByIdAsync(workoutExerciseId);
+            var entity = await _workoutExerciseRepository.GetByIdWithWorkoutAsync(workoutExerciseId);
             if (entity == null)
+            {
                 return;
+            }
+
+            EnsureWorkoutNotCompleted(entity.Workout);
 
             if (!entity.Date.HasValue || entity.PlannedWorkoutExerciseId.HasValue)
             {
@@ -331,6 +400,11 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when workout has executed exercises</exception>
         public async Task DeleteWorkout(Guid workoutId)
         {
+            var workout = await _workoutRepository.GetByIdAsync(workoutId)
+                ?? throw new ArgumentException($"Workout '{workoutId}' not found.");
+
+            EnsureWorkoutNotCompleted(workout);
+
             var hasActual = await _workoutExerciseRepository.AnyActualAsync(workoutId);
             if (hasActual)
             {
@@ -384,8 +458,10 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when workout not found, has executed exercises, or exercise IDs are invalid</exception>
         public async Task ReplacePlan(Guid workoutId, WorkoutExerciseInput[] exercises)
         {
-            _ = await _workoutRepository.GetByIdAsync(workoutId)
+            var workout = await _workoutRepository.GetByIdAsync(workoutId)
                 ?? throw new ArgumentException($"Workout '{workoutId}' not found.");
+
+            EnsureWorkoutNotCompleted(workout);
 
             var hasActual = await _workoutExerciseRepository.AnyActualAsync(workoutId);
             if (hasActual)
@@ -415,8 +491,10 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when workout not found</exception>
         public async Task ClearActualData(Guid workoutId)
         {
-            _ = await _workoutRepository.GetByIdAsync(workoutId)
+            var workout = await _workoutRepository.GetByIdAsync(workoutId)
                 ?? throw new ArgumentException($"Workout '{workoutId}' not found.");
+
+            EnsureWorkoutNotCompleted(workout);
 
             await _workoutExerciseRepository.DeleteActualByWorkoutIdAsync(workoutId);
         }
@@ -493,8 +571,10 @@ namespace GymApi.Services
         /// <exception cref="ArgumentException">Thrown when workout or exercise not found</exception>
         public async Task AddFreeExerciseToWorkout(Guid workoutId, AddFreeExerciseInput input)
         {
-            _ = await _workoutRepository.GetByIdAsync(workoutId)
+            var workout = await _workoutRepository.GetByIdAsync(workoutId)
                 ?? throw new ArgumentException($"Workout '{workoutId}' not found.");
+
+            EnsureWorkoutNotCompleted(workout);
 
             _ = await _exerciseRepository.GetByIdAsync(input.ExerciseId)
                 ?? throw new ArgumentException($"Exercise '{input.ExerciseId}' not found.");
@@ -548,6 +628,15 @@ namespace GymApi.Services
             IsCompleted = w.IsCompleted,
         };
 
+        private static WorkoutListItem MapToWorkoutListItem(DataLayer.Models.IWorkoutWithStats w) => new()
+        {
+            Id = w.Id,
+            Title = w.Title,
+            Date = w.Date,
+            IsCompleted = w.IsCompleted,
+            Stats = w.Stats,
+        };
+
         /// <summary>
         /// Creates workout exercise and set entities from input data
         /// </summary>
@@ -594,6 +683,14 @@ namespace GymApi.Services
             }).ToList();
 
             return (pairs.Select(p => p.WorkoutExercise), pairs.SelectMany(p => p.Sets));
+        }
+
+        private static void EnsureWorkoutNotCompleted(WorkoutEntity workout)
+        {
+            if (workout.IsCompleted)
+            {
+                throw new ArgumentException("Cannot modify a completed workout.");
+            }
         }
     }
 }

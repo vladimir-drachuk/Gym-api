@@ -1,5 +1,7 @@
+using System.Linq.Expressions;
 using DataLayer.Entities;
 using DataLayer.Interfaces;
+using DataLayer.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataLayer.Repositories
@@ -8,15 +10,11 @@ namespace DataLayer.Repositories
     {
         private new readonly DbSet<WorkoutEntity> _dbSet = dbContext.Set<WorkoutEntity>();
 
-        public async Task<IEnumerable<WorkoutEntity>> GetAllByUserIdAsync(Guid userId)
-        {
-            return await _dbSet.Where(w => w.UserId == userId).ToListAsync();
-        }
+        public Task<IEnumerable<IWorkoutWithStats>> GetAllByUserIdWithStatsAsync(Guid userId)
+            => GetWorkoutsWithStatsAsync(w => w.UserId == userId);
 
-        public async Task<IEnumerable<WorkoutEntity>> GetAllByWorkoutPlanIdAsync(Guid workoutPlanId)
-        {
-            return await _dbSet.Where(w => w.WorkoutPlanId == workoutPlanId).ToListAsync();
-        }
+        public Task<IEnumerable<IWorkoutWithStats>> GetAllByWorkoutPlanIdWithStatsAsync(Guid workoutPlanId)
+            => GetWorkoutsWithStatsAsync(w => w.WorkoutPlanId == workoutPlanId);
 
         public async Task<Guid?> GetUserIdByWorkoutId(Guid workoutId)
         {
@@ -35,6 +33,69 @@ namespace DataLayer.Repositories
                 .Include(w => w.WorkoutExercises)
                     .ThenInclude(we => we.Sets.OrderBy(s => s.Order))
                 .FirstOrDefaultAsync();
+        }
+
+        private async Task<IEnumerable<IWorkoutWithStats>> GetWorkoutsWithStatsAsync(
+            Expression<Func<WorkoutEntity, bool>> filter)
+        {
+            return await _dbSet
+                .Where(filter)
+                .Select(w => new WorkoutWithStatsDto
+                {
+                    Id = w.Id,
+                    Title = w.Title,
+                    Date = w.Date,
+                    IsCompleted = w.IsCompleted,
+                    Stats = new WorkoutStats
+                    {
+                        ExerciseCompletion = new CompletionData
+                        {
+                            Completed = w.WorkoutExercises
+                                .Where(we => we.PlannedWorkoutExerciseId != null)
+                                .Select(we => we.PlannedWorkoutExerciseId!.Value)
+                                .Distinct()
+                                .Count(),
+                            Total = w.WorkoutExercises.Count(we => we.Date == null),
+                        },
+                        SetCompletion = new CompletionData
+                        {
+                            Completed = w.WorkoutExercises
+                                .SelectMany(we => we.Sets)
+                                .Where(s => s.PlannedSetId != null)
+                                .Select(s => s.PlannedSetId!.Value)
+                                .Distinct()
+                                .Count(),
+                            Total = w.WorkoutExercises.Sum(we => we.Sets.Count(s => s.Date == null)),
+                        },
+                        TargetHitPercentage = (double)w.WorkoutExercises
+                            .SelectMany(we => we.Sets)
+                            .Where(planned => planned.Date == null)
+                            .Select(planned => w.WorkoutExercises
+                                .SelectMany(we => we.Sets)
+                                .Where(a => a.PlannedSetId == planned.Id)
+                                .Select(a => (bool?)(
+                                    planned.Target.HasValue
+                                        ? (a.Amount * (a.Target ?? 0)) >= (planned.Amount * (planned.Target ?? 0))
+                                        : (a.Time ?? 0) >= (planned.Time ?? 0)))
+                                .FirstOrDefault() ?? false)
+                            .Where(hit => hit)
+                            .Count() * 100
+                            / (double)Math.Max(1, w.WorkoutExercises
+                                .SelectMany(we => we.Sets)
+                                .Count(s => s.Date == null && w.WorkoutExercises
+                                    .SelectMany(we2 => we2.Sets)
+                                    .Any(a => a.PlannedSetId == s.Id))),
+                        AdditionalExercises = w.WorkoutExercises
+                            .Count(we => we.Date != null && we.PlannedWorkoutExerciseId == null),
+                        ExercisesWithCheating = w.WorkoutExercises
+                            .Where(we => we.PlannedWorkoutExerciseId != null 
+                                && we.Sets.Any(s => s.Cheating != null && s.Cheating.Length > 0))
+                            .Select(we => we.PlannedWorkoutExerciseId!.Value)
+                            .Distinct()
+                            .Count(),
+                    },
+                })
+                .ToListAsync();
         }
     }
 }

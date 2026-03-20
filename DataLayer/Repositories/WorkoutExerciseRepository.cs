@@ -125,5 +125,12 @@ namespace DataLayer.Repositories
                 .OrderBy(we => we.Order)
                 .ToListAsync();
         }
+
+        public async Task<WorkoutExerciseEntity?> GetByIdWithWorkoutAsync(Guid workoutExerciseId)
+        {
+            return await _dbSet
+                .Include(we => we.Workout)
+                .FirstOrDefaultAsync(we => we.Id == workoutExerciseId);
+        }
     }
 }
