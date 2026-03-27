@@ -6,9 +6,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DataLayer.Repositories
 {
-    public class WorkoutRepository(GymDbContext dbContext) : BaseRepository<WorkoutEntity>(dbContext), IWorkoutRepository
+    public class WorkoutRepository(GymDbContext _dbContext) : BaseRepository<WorkoutEntity>(_dbContext), IWorkoutRepository
     {
-        private new readonly DbSet<WorkoutEntity> _dbSet = dbContext.Set<WorkoutEntity>();
+        private new readonly DbSet<WorkoutEntity> _dbSet = _dbContext.Set<WorkoutEntity>();
 
         public Task<IEnumerable<IWorkoutWithStats>> GetAllByUserIdWithStatsAsync(Guid userId)
             => GetWorkoutsWithStatsAsync(w => w.UserId == userId);
@@ -53,25 +53,17 @@ namespace DataLayer.Repositories
                             Completed = w.WorkoutExercises
                                 .Where(we => we.PlannedWorkoutExerciseId != null)
                                 .Select(we => we.PlannedWorkoutExerciseId!.Value)
-                                .Distinct()
                                 .Count(),
                             Total = w.WorkoutExercises.Count(we => we.Date == null),
                         },
                         SetCompletion = new CompletionData
                         {
-                            Completed = w.WorkoutExercises
-                                .SelectMany(we => we.Sets)
-                                .Where(s => s.PlannedSetId != null)
-                                .Select(s => s.PlannedSetId!.Value)
-                                .Distinct()
-                                .Count(),
-                            Total = w.WorkoutExercises.Sum(we => we.Sets.Count(s => s.Date == null)),
+                            Completed = _dbContext.Sets.Count(s => s.WorkoutExercise.WorkoutId == w.Id && s.PlannedSetId != null),
+                            Total = _dbContext.Sets.Count(s => s.WorkoutExercise.WorkoutId == w.Id && s.Date == null),
                         },
-                        TargetHitPercentage = (double)w.WorkoutExercises
-                            .SelectMany(we => we.Sets)
-                            .Where(planned => planned.Date == null)
-                            .Select(planned => w.WorkoutExercises
-                                .SelectMany(we => we.Sets)
+                        TargetHitPercentage = (double)_dbContext.Sets
+                            .Where(planned => planned.WorkoutExercise.WorkoutId == w.Id && planned.Date == null)
+                            .Select(planned => _dbContext.Sets
                                 .Where(a => a.PlannedSetId == planned.Id)
                                 .Select(a => (bool?)(
                                     planned.Target.HasValue
@@ -80,18 +72,16 @@ namespace DataLayer.Repositories
                                 .FirstOrDefault() ?? false)
                             .Where(hit => hit)
                             .Count() * 100
-                            / (double)Math.Max(1, w.WorkoutExercises
-                                .SelectMany(we => we.Sets)
-                                .Count(s => s.Date == null && w.WorkoutExercises
-                                    .SelectMany(we2 => we2.Sets)
-                                    .Any(a => a.PlannedSetId == s.Id))),
+                            / (double)Math.Max(1, _dbContext.Sets
+                                .Count(s => s.WorkoutExercise.WorkoutId == w.Id
+                                    && s.Date == null
+                                    && _dbContext.Sets.Any(a => a.PlannedSetId == s.Id))),
                         AdditionalExercises = w.WorkoutExercises
                             .Count(we => we.Date != null && we.PlannedWorkoutExerciseId == null),
                         ExercisesWithCheating = w.WorkoutExercises
                             .Where(we => we.PlannedWorkoutExerciseId != null 
                                 && we.Sets.Any(s => s.Cheating != null && s.Cheating.Length > 0))
                             .Select(we => we.PlannedWorkoutExerciseId!.Value)
-                            .Distinct()
                             .Count(),
                     },
                 })

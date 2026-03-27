@@ -1,7 +1,9 @@
+using System.Text.Json.Serialization;
 using DataLayer;
 using DataLayer.Interfaces;
 using DataLayer.Repositories;
 using GymApi.Extensions;
+using GymApi.Hubs;
 using GymApi.Interfaces;
 using GymApi.Options;
 using GymApi.Services;
@@ -15,8 +17,13 @@ builder.Services.Configure<JwtTokenOptions>(
     builder.Configuration.GetSection("JwtTokenOptions"));
 
 builder.Services.AddJwtAuthentication(builder.Configuration);
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    });
 builder.Services.AddOpenApi();
+builder.Services.AddSignalR();
 
 builder.Services.AddCors(options =>
 {
@@ -24,7 +31,8 @@ builder.Services.AddCors(options =>
     {
         policy.WithOrigins("http://localhost:5173", "http://localhost:5174")
               .AllowAnyHeader()
-              .AllowAnyMethod();
+              .AllowAnyMethod()
+              .AllowCredentials();
     });
 });
 
@@ -47,6 +55,7 @@ builder.Services.AddScoped<WorkoutService>();
 
 builder.Services.AddScoped<IPasswordHasher, PasswordHasher>();
 builder.Services.AddScoped<TokenProvider>();
+builder.Services.AddSingleton<OnlineUserTrackingService>();
 
 var app = builder.Build();
 
@@ -60,5 +69,6 @@ app.UseHttpsRedirection();
 app.UseCors("AllowGymClient");
 app.UseJwtAuthentication();
 app.MapControllers();
+app.MapHub<NotificationHub>("/hubs/notifications");
 
 app.Run();
