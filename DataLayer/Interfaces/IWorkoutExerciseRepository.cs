@@ -75,5 +75,12 @@ namespace DataLayer.Interfaces
         /// <param name="workoutId">The workout identifier</param>
         /// <returns>Collection of workout exercises with details</returns>
         Task<IEnumerable<WorkoutExerciseEntity>> GetByWorkoutIdWithDetailsAsync(Guid workoutId);
+
+        /// <summary>
+        /// Gets a workout exercise by id with its parent workout loaded (single query)
+        /// </summary>
+        /// <param name="workoutExerciseId">The workout exercise identifier</param>
+        /// <returns>The entity if found; otherwise null</returns>
+        Task<WorkoutExerciseEntity?> GetByIdWithWorkoutAsync(Guid workoutExerciseId);
     }
 }

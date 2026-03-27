@@ -39,5 +39,13 @@ namespace DataLayer.Repositories
                 .OrderBy(s => s.Order)
                 .ToListAsync();
         }
+
+        public async Task<SetEntity?> GetByIdWithWorkoutExerciseAndWorkoutAsync(Guid setId)
+        {
+            return await _dbSet
+                .Include(s => s.WorkoutExercise)
+                .ThenInclude(we => we.Workout)
+                .FirstOrDefaultAsync(s => s.Id == setId);
+        }
     }
 }

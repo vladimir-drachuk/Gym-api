@@ -1,4 +1,4 @@
-﻿using DataLayer.Entities;
+using DataLayer.Entities;
 using DataLayer.Interfaces;
 
 namespace GymApi.Services
@@ -11,24 +11,26 @@ namespace GymApi.Services
         private readonly ITrainerClientRepository _trainerClientRepository = trainerClientRepository;
 
         /// <summary>
-        /// Checks if an activity can be assigned from assigner to assignee
+        /// Checks if the current user may update resources owned by the target user:
+        /// the user may update their own data, or an assigned trainer may update their client.
         /// </summary>
-        /// <param name="assignerId">The identifier of the user assigning the activity</param>
-        /// <param name="assigneeId">The identifier of the user receiving the activity</param>
-        /// <returns>True if assignment is allowed, false otherwise</returns>
-        public async Task<bool> CheckActivityAssign(Guid? assignerId, Guid? assigneeId)
+        /// <param name="currentUserId">Authenticated user performing the update</param>
+        /// <param name="targetUserId">User who owns the workout / resource</param>
+        /// <returns>True if update is allowed, false otherwise</returns>
+        public async Task<bool> CheckActivityUpdate(Guid? currentUserId, Guid? targetUserId)
         {
-            if (!assignerId.HasValue || !assigneeId.HasValue)
+            if (!currentUserId.HasValue || !targetUserId.HasValue)
             {
                 return false;
             }
 
-            if (assignerId.Equals(assigneeId))
+            if (currentUserId.Equals(targetUserId))
             {
                 return true;
             }
 
-            return await _trainerClientRepository.AnyAsync(tc => tc.TrainerId == assignerId && tc.UserId == assigneeId);
+            return await _trainerClientRepository.AnyAsync(tc =>
+                tc.TrainerId == currentUserId && tc.UserId == targetUserId);
         }
 
         /// <summary>

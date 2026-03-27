@@ -34,10 +34,5 @@ namespace GymApi.Model
         /// Gets or sets the workout plan identifier
         /// </summary>
         public Guid? WorkoutPlanId { get; set; }
-
-        /// <summary>
-        /// Gets or sets a value indicating whether the workout is completed
-        /// </summary>
-        public bool? IsCompleted { get; set; }
     }
 }

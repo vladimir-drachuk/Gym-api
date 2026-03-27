@@ -1,4 +1,5 @@
 using DataLayer.Entities;
+using DataLayer.Models;
 
 namespace DataLayer.Interfaces
 {
@@ -8,18 +9,18 @@ namespace DataLayer.Interfaces
     public interface IWorkoutRepository : IBaseRepository<WorkoutEntity>
     {
         /// <summary>
-        /// Gets all workouts for a specific user
+        /// Gets all workouts for a specific user with stats
         /// </summary>
         /// <param name="userId">The user identifier</param>
-        /// <returns>Collection of workouts</returns>
-        Task<IEnumerable<WorkoutEntity>> GetAllByUserIdAsync(Guid userId);
-        
+        /// <returns>Collection of workouts with stats</returns>
+        Task<IEnumerable<IWorkoutWithStats>> GetAllByUserIdWithStatsAsync(Guid userId);
+
         /// <summary>
-        /// Gets all workouts for a specific workout plan
+        /// Gets all workouts for a specific workout plan with stats
         /// </summary>
         /// <param name="workoutPlanId">The workout plan identifier</param>
-        /// <returns>Collection of workouts</returns>
-        Task<IEnumerable<WorkoutEntity>> GetAllByWorkoutPlanIdAsync(Guid workoutPlanId);
+        /// <returns>Collection of workouts with stats</returns>
+        Task<IEnumerable<IWorkoutWithStats>> GetAllByWorkoutPlanIdWithStatsAsync(Guid workoutPlanId);
         
         /// <summary>
         /// Gets the user identifier associated with a workout
