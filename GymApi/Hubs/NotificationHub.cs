@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using GymApi.Extensions;
+using GymApi.Model;
 using GymApi.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
@@ -25,17 +26,18 @@ namespace GymApi.Hubs
                 throw new HubException("Message cannot be empty");
             }
 
-            var payload = new
+            var payload = new NotificationPayload
             {
-                message = message.Trim(),
-                timestamp = DateTime.UtcNow,
+                Message = message.Trim(),
+                Timestamp = DateTime.UtcNow,
             };
-
-            var senderId = Context.User?.GetUserId()?.ToString() ?? string.Empty;
-            var senderConnections = _onlineUserTrackingService.GetConnectionIdsForUser(senderId);
 
             switch (targetType)
             {
+                case "all":
+                    await Clients.All.SendAsync("ReceiveNotification", payload);
+                    break;
+
                 case "role":
                 {
                     if (targetValues == null || targetValues.Length == 0)
@@ -44,7 +46,7 @@ namespace GymApi.Hubs
                     }
 
                     var groupName = $"role:{targetValues[0]}";
-                    await Clients.GroupExcept(groupName, senderConnections)
+                    await Clients.Group(groupName)
                         .SendAsync("ReceiveNotification", payload);
                     break;
                 }
@@ -58,7 +60,6 @@ namespace GymApi.Hubs
 
                     var targetConnections = _onlineUserTrackingService
                         .GetConnectionIdsForUsers(targetValues)
-                        .Except(senderConnections)
                         .ToList();
 
                     if (targetConnections.Count > 0)
@@ -71,19 +72,8 @@ namespace GymApi.Hubs
                 }
 
                 default:
-                {
-                    if (senderConnections.Count > 0)
-                    {
-                        await Clients.AllExcept(senderConnections)
-                            .SendAsync("ReceiveNotification", payload);
-                    }
-                    else
-                    {
-                        await Clients.All.SendAsync("ReceiveNotification", payload);
-                    }
-
-                    break;
-                }
+                    throw new HubException(
+                        $"Invalid targetType \"{targetType}\". Use \"all\", \"role\", or \"users\".");
             }
         }
 
